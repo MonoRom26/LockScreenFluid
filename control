@@ -1,9 +1,9 @@
-Package: com.yourname.lockscreenfluid
+Package: com.monorom.lockscreenfluid
 Name: LockScreenFluid
 Version: 1.0.0
 Architecture: iphoneos-arm
 Description: Interactive HTML5/WebGL fluid simulation on the iOS 14-16 lock screen (Rootful & Rootless).
-Maintainer: YourName
-Author: YourName
-Section: Tweaks
+Maintainer: MonoRom
+Author: MonoRom
+Section: MonoRom
 Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
