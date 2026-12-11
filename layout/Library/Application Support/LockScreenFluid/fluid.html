@@ -17,6 +17,7 @@
   const SIM_RES = 128, DYE_RES = 512, PRESSURE_ITER = 14;
   const VEL_DISSIPATION = 0.2, DYE_DISSIPATION = 1.1, PRESSURE = 0.8;
   const CURL = 24, SPLAT_RADIUS = 0.22, SPLAT_FORCE = 6000, IDLE_MS = 2500;
+  const AUTO_PLAY = true; // random splashes keep running, even while you touch
 
   const canvas = document.getElementById('c');
   const opts = { alpha: false, antialias: false, depth: false, stencil: false };
@@ -258,7 +259,13 @@
       const ar = canvas.width / canvas.height;
       let dx = x - px, dy = y - py;
       if (ar < 1) dx *= ar; else dy /= ar;
-      if (Math.abs(dx) + Math.abs(dy) > 0) splat(x, y, dx * SPLAT_FORCE, dy * SPLAT_FORCE, color(0.2));
+      const dist = Math.hypot(x - px, y - py);
+      const n = Math.min(10, Math.max(1, Math.ceil(dist / 0.015)));
+      // spread splats along the path so fast swipes leave a continuous trail that follows the finger
+      if (dist > 0) for (let i = 1; i <= n; i++) {
+        const t = i / n;
+        splat(px + (x - px) * t, py + (y - py) * t, dx * SPLAT_FORCE / n, dy * SPLAT_FORCE / n, color(0.2));
+      }
     }
     px = x; py = y;
   }
@@ -278,7 +285,7 @@
     splat(Math.random(), Math.random(),
       1000 * (Math.random() - 0.5), 1000 * (Math.random() - 0.5), c);
   }
-  for (let i = 0; i < 5; i++) ambient();
+  if (AUTO_PLAY) for (let i = 0; i < 5; i++) ambient();
   let ambientAt = 0;
 
   // ---- Simulation step ----
@@ -345,7 +352,7 @@
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.016666);
     last = now;
-    if (now - lastInput > IDLE_MS && now > ambientAt) {
+    if (AUTO_PLAY && now > ambientAt) {
       ambient();
       ambientAt = now + 900 + Math.random() * 700;
     }
