@@ -1,0 +1,32 @@
+name: Build LockScreenFluid (Rootful & Rootless)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/theos/theos:latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Rootful DEB (iphoneos-arm)
+        run: |
+          make clean
+          make package FINALPACKAGE=1
+
+      - name: Build Rootless DEB (iphoneos-arm64)
+        run: |
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+      - name: Upload DEB Packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: LockScreenFluid-debs
+          path: packages/*.deb
