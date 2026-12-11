@@ -51,7 +51,7 @@
       vB = vUv - vec2(0.0, texelSize.y);
       gl_Position = vec4(aPosition, 0.0, 1.0);
     }`;
-  const H = 'precision mediump float; precision mediump sampler2D; varying vec2 vUv, vL, vR, vT, vB;';
+  const H = '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\nprecision highp sampler2D;\n#else\nprecision mediump float;\nprecision mediump sampler2D;\n#endif\nvarying vec2 vUv, vL, vR, vT, vB;\n';
 
   const FS = {
     clear: H + `uniform sampler2D uTexture; uniform float value;
@@ -62,10 +62,25 @@
         vec3 s = exp(-dot(p, p) / radius) * color;
         gl_FragColor = vec4(texture2D(uTarget, vUv).xyz + s, 1.0);
       }`,
-    advect: H + `uniform sampler2D uVelocity, uSource; uniform vec2 dxy; uniform float dt, dissipation;
+    advect: H + `uniform sampler2D uVelocity, uSource; uniform vec2 dxy, srcTexel; uniform float dt, dissipation;
+      vec4 bilerp (sampler2D s, vec2 uv, vec2 ts) {
+        vec2 st = uv / ts - 0.5;
+        vec2 i = floor(st), f = fract(st);
+        vec4 a = texture2D(s, (i + vec2(0.5, 0.5)) * ts);
+        vec4 b = texture2D(s, (i + vec2(1.5, 0.5)) * ts);
+        vec4 c = texture2D(s, (i + vec2(0.5, 1.5)) * ts);
+        vec4 d = texture2D(s, (i + vec2(1.5, 1.5)) * ts);
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
       void main () {
-        vec2 coord = vUv - dt * texture2D(uVelocity, vUv).xy * dxy;
-        gl_FragColor = texture2D(uSource, coord) / (1.0 + dissipation * dt);
+        #ifdef MANUAL_FILTERING
+          vec2 coord = vUv - dt * bilerp(uVelocity, vUv, dxy).xy * dxy;
+          vec4 result = bilerp(uSource, coord, srcTexel);
+        #else
+          vec2 coord = vUv - dt * texture2D(uVelocity, vUv).xy * dxy;
+          vec4 result = texture2D(uSource, coord);
+        #endif
+        gl_FragColor = result / (1.0 + dissipation * dt);
       }`,
     divergence: H + `uniform sampler2D uVelocity;
       void main () {
@@ -125,7 +140,7 @@
   function program(fsSrc) {
     const p = gl.createProgram();
     gl.attachShader(p, vs);
-    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, (filt === gl.NEAREST ? '#define MANUAL_FILTERING\n' : '') + fsSrc));
     gl.bindAttribLocation(p, 0, 'aPosition');
     gl.linkProgram(p);
     const U = {};
@@ -315,11 +330,13 @@
     gl.uniform1f(P.advect.U.dt, dt);
     gl.uniform1i(P.advect.U.uVelocity, vel.read.attach(0));
     gl.uniform1i(P.advect.U.uSource, vel.read.attach(0));
+    gl.uniform2f(P.advect.U.srcTexel, sx, sy);
     gl.uniform1f(P.advect.U.dissipation, VEL_DISSIPATION);
     blit(vel.write); vel.swap();
 
     gl.uniform1i(P.advect.U.uVelocity, vel.read.attach(0));
     gl.uniform1i(P.advect.U.uSource, dye.read.attach(1));
+    gl.uniform2f(P.advect.U.srcTexel, dye.tx, dye.ty);
     gl.uniform1f(P.advect.U.dissipation, DYE_DISSIPATION);
     blit(dye.write); dye.swap();
   }
