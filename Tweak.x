@@ -3,86 +3,50 @@
 #import <rootless.h>
 
 @interface CSCoverSheetView : UIView
-- (void)forwardTouchesAsPointer:(NSSet<UITouch *> *)touches type:(NSString *)eventType;
 @end
 
-@interface CSCoverSheetViewController : UIViewController
+@interface SBHomeScreenView : UIView
 @end
 
-static WKWebView *fluidWebView = nil;
+@interface SBWallpaperController : NSObject
+@property (nonatomic, readonly) UIView *wallpaperContainerView;
++ (instancetype)sharedInstance;
+@end
 
-%hook CSCoverSheetView
+static WKWebView *sharedFluidWebView = nil;
 
-- (void)layoutSubviews {
-    %orig;
-
-    if (!fluidWebView) {
+static WKWebView *GetFluidWebView(CGRect bounds) {
+    if (!sharedFluidWebView) {
         WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
         config.allowsInlineMediaPlayback = YES;
 
-        fluidWebView = [[WKWebView alloc] initWithFrame:self.bounds configuration:config];
-        fluidWebView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        fluidWebView.opaque = YES;
-        fluidWebView.backgroundColor = [UIColor blackColor];
-        fluidWebView.scrollView.backgroundColor = [UIColor blackColor];
-        fluidWebView.scrollView.scrollEnabled = NO;
-        fluidWebView.scrollView.bounces = NO;
-        fluidWebView.userInteractionEnabled = NO;
+        sharedFluidWebView = [[WKWebView alloc] initWithFrame:bounds configuration:config];
+        sharedFluidWebView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        sharedFluidWebView.opaque = YES;
+        sharedFluidWebView.backgroundColor = [UIColor blackColor];
+        sharedFluidWebView.scrollView.backgroundColor = [UIColor blackColor];
+        sharedFluidWebView.scrollView.scrollEnabled = NO;
+        sharedFluidWebView.scrollView.bounces = NO;
+        sharedFluidWebView.userInteractionEnabled = NO;
 
         NSString *htmlPath = ROOT_PATH_NS(@"/Library/Application Support/LockScreenFluid/fluid.html");
         NSError *error = nil;
         NSString *htmlString = [NSString stringWithContentsOfFile:htmlPath encoding:NSUTF8StringEncoding error:&error];
 
         if (htmlString.length > 0) {
-            [fluidWebView loadHTMLString:htmlString baseURL:nil];
-        } else {
-            NSString *fallback = [NSString stringWithFormat:@"<html><body style='background:#000;color:#fff;padding:60px;font-family:sans-serif;'>Missing HTML at: %@</body></html>", htmlPath];
-            [fluidWebView loadHTMLString:fallback baseURL:nil];
+            [sharedFluidWebView loadHTMLString:htmlString baseURL:nil];
         }
-
-        // Insert right above the background wallpaper view, behind clock & notifications
-        NSUInteger targetIndex = 0;
-        for (NSUInteger i = 0; i < self.subviews.count; i++) {
-            UIView *sub = self.subviews[i];
-            NSString *clsName = NSStringFromClass([sub class]);
-            if ([clsName containsString:@"Wallpaper"] || [clsName containsString:@"Background"]) {
-                targetIndex = i + 1;
-            }
-        }
-        [self insertSubview:fluidWebView atIndex:targetIndex];
-    } else {
-        fluidWebView.frame = self.bounds;
     }
+    return sharedFluidWebView;
 }
 
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    %orig;
-    [self forwardTouchesAsPointer:touches type:@"pointerdown"];
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    %orig;
-    [self forwardTouchesAsPointer:touches type:@"pointermove"];
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    %orig;
-    [self forwardTouchesAsPointer:touches type:@"pointerup"];
-}
-
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    %orig;
-    [self forwardTouchesAsPointer:touches type:@"pointercancel"];
-}
-
-%new
-- (void)forwardTouchesAsPointer:(NSSet<UITouch *> *)touches type:(NSString *)eventType {
-    if (!fluidWebView || fluidWebView.hidden) return;
+static void ForwardTouchesAsPointer(NSSet<UITouch *> *touches, NSString *eventType) {
+    if (!sharedFluidWebView || !sharedFluidWebView.window) return;
 
     UITouch *touch = [touches anyObject];
     if (!touch) return;
 
-    CGPoint pt = [touch locationInView:fluidWebView];
+    CGPoint pt = [touch locationInView:sharedFluidWebView];
     NSUInteger pointerId = (NSUInteger)[touch hash];
 
     NSString *js = [NSString stringWithFormat:
@@ -96,24 +60,112 @@ static WKWebView *fluidWebView = nil;
         "}));",
         eventType, pointerId, pt.x, pt.y];
 
-    [fluidWebView evaluateJavaScript:js completionHandler:nil];
+    [sharedFluidWebView evaluateJavaScript:js completionHandler:nil];
+}
+
+// 1. Attach to SpringBoard's shared wallpaper layer (covers both Lock Screen & Home Screen)
+%hook SBWallpaperController
+
+- (void)_updateWallpaperForLocations:(long long)locations options:(id)options withCompletion:(id)completion {
+    %orig;
+    UIView *container = [self valueForKey:@"_wallpaperContainerView"];
+    if (container) {
+        WKWebView *webView = GetFluidWebView(container.bounds);
+        webView.frame = container.bounds;
+        if (webView.superview != container) {
+            [container addSubview:webView];
+        }
+        [container bringSubviewToFront:webView];
+    }
 }
 
 %end
 
-%hook CSCoverSheetViewController
+// Fallback hook in case wallpaper container loads early on Home Screen
+%hook SBHomeScreenView
 
-- (void)viewWillAppear:(BOOL)animated {
+- (void)layoutSubviews {
     %orig;
-    if (fluidWebView) {
-        fluidWebView.hidden = NO;
+    SBWallpaperController *wc = [%c(SBWallpaperController) sharedInstance];
+    UIView *container = [wc valueForKey:@"_wallpaperContainerView"];
+    if (container) {
+        WKWebView *webView = GetFluidWebView(container.bounds);
+        webView.frame = container.bounds;
+        if (webView.superview != container) {
+            [container addSubview:webView];
+        }
+        [container bringSubviewToFront:webView];
     }
 }
 
-- (void)viewDidDisappear:(BOOL)animated {
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
-    if (fluidWebView) {
-        fluidWebView.hidden = YES;
+    ForwardTouchesAsPointer(touches, @"pointerdown");
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointermove");
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointerup");
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointercancel");
+}
+
+%end
+
+// 2. Forward Lock Screen touches
+%hook CSCoverSheetView
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointerdown");
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointermove");
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointerup");
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    ForwardTouchesAsPointer(touches, @"pointercancel");
+}
+
+%end
+
+// 3. Forward Home Screen page swipes (UIScrollView inside SpringBoard) so dragging between pages swirls the fluid
+%hook UIScrollView
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    if ([NSStringFromClass([self class]) containsString:@"SBIconScrollView"]) {
+        ForwardTouchesAsPointer(touches, @"pointermove");
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    if ([NSStringFromClass([self class]) containsString:@"SBIconScrollView"]) {
+        ForwardTouchesAsPointer(touches, @"pointerdown");
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    %orig;
+    if ([NSStringFromClass([self class]) containsString:@"SBIconScrollView"]) {
+        ForwardTouchesAsPointer(touches, @"pointerup");
     }
 }
 
