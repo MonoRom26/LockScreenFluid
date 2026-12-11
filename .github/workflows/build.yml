@@ -7,13 +7,18 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/theos/theos:latest
+    runs-on: macos-14
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Fix CRLF line endings
+        run: |
+          find . -type f \( -name "Makefile" -o -name "control" -o -name "*.plist" -o -name "*.x" \) -exec sed -i '' 's/\r$//' {} +
+
+      - name: Setup Theos
+        uses: beerpiss/theos-action@v1
 
       - name: Build Rootful DEB (iphoneos-arm)
         run: |
