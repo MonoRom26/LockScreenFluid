@@ -3,6 +3,7 @@
 #import <rootless.h>
 
 @interface CSCoverSheetView : UIView
+- (void)forwardTouchesAsPointer:(NSSet<UITouch *> *)touches type:(NSString *)eventType;
 @end
 
 @interface CSCoverSheetViewController : UIViewController
