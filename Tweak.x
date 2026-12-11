@@ -11,52 +11,49 @@
 
 static WKWebView *fluidWebView = nil;
 
-%hook CSCoverSheetViewController
+%hook CSCoverSheetView
 
-- (void)viewDidLoad {
+- (void)layoutSubviews {
     %orig;
 
     if (!fluidWebView) {
         WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
         config.allowsInlineMediaPlayback = YES;
 
-        fluidWebView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:config];
+        fluidWebView = [[WKWebView alloc] initWithFrame:self.bounds configuration:config];
         fluidWebView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         fluidWebView.opaque = YES;
         fluidWebView.backgroundColor = [UIColor blackColor];
+        fluidWebView.scrollView.backgroundColor = [UIColor blackColor];
         fluidWebView.scrollView.scrollEnabled = NO;
         fluidWebView.scrollView.bounces = NO;
         fluidWebView.userInteractionEnabled = NO;
 
         NSString *htmlPath = ROOT_PATH_NS(@"/Library/Application Support/LockScreenFluid/fluid.html");
-        NSURL *fileURL = [NSURL fileURLWithPath:htmlPath];
-        NSURL *dirURL = [fileURL URLByDeletingLastPathComponent];
+        NSError *error = nil;
+        NSString *htmlString = [NSString stringWithContentsOfFile:htmlPath encoding:NSUTF8StringEncoding error:&error];
 
-        if ([[NSFileManager defaultManager] fileExistsAtPath:htmlPath]) {
-            [fluidWebView loadFileURL:fileURL allowingReadAccessToURL:dirURL];
+        if (htmlString.length > 0) {
+            [fluidWebView loadHTMLString:htmlString baseURL:nil];
+        } else {
+            NSString *fallback = [NSString stringWithFormat:@"<html><body style='background:#000;color:#fff;padding:60px;font-family:sans-serif;'>Missing HTML at: %@</body></html>", htmlPath];
+            [fluidWebView loadHTMLString:fallback baseURL:nil];
         }
 
-        [self.view insertSubview:fluidWebView atIndex:0];
+        // Insert right above the background wallpaper view, behind clock & notifications
+        NSUInteger targetIndex = 0;
+        for (NSUInteger i = 0; i < self.subviews.count; i++) {
+            UIView *sub = self.subviews[i];
+            NSString *clsName = NSStringFromClass([sub class]);
+            if ([clsName containsString:@"Wallpaper"] || [clsName containsString:@"Background"]) {
+                targetIndex = i + 1;
+            }
+        }
+        [self insertSubview:fluidWebView atIndex:targetIndex];
+    } else {
+        fluidWebView.frame = self.bounds;
     }
 }
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    if (fluidWebView) {
-        fluidWebView.hidden = NO;
-    }
-}
-
-- (void)viewDidDisappear:(BOOL)animated {
-    %orig;
-    if (fluidWebView) {
-        fluidWebView.hidden = YES;
-    }
-}
-
-%end
-
-%hook CSCoverSheetView
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
@@ -100,6 +97,24 @@ static WKWebView *fluidWebView = nil;
         eventType, pointerId, pt.x, pt.y];
 
     [fluidWebView evaluateJavaScript:js completionHandler:nil];
+}
+
+%end
+
+%hook CSCoverSheetViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (fluidWebView) {
+        fluidWebView.hidden = NO;
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (fluidWebView) {
+        fluidWebView.hidden = YES;
+    }
 }
 
 %end
