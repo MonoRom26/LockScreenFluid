@@ -4,7 +4,7 @@ INSTALL_TARGET_PROCESSES = SpringBoard
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = LockScreenFluid
+TWEAK_NAME = Fluid V2
 
 LockScreenFluid_FILES = Tweak.x
 LockScreenFluid_CFLAGS = -fobjc-arc
