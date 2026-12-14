@@ -33,5 +33,5 @@ jobs:
       - name: Upload DEB Packages
         uses: actions/upload-artifact@v4
         with:
-          name: LockScreenFluid-debs
+          name: Fluid V2-debs
           path: packages/*.deb
