@@ -1,4 +1,4 @@
-name: Build LockScreenFluid (Rootful & Rootless)
+name: Build Fluid V2 (Rootful & Rootless)
 
 on:
   push:
