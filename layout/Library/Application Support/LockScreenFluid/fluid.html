@@ -7,16 +7,20 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #bolt { position: fixed; left: 0; top: 0; pointer-events: none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<canvas id="bolt"></canvas>
 <script>
 (() => {
   // ---- Settings (lower SIM_RES / DYE_RES / PRESSURE_ITER if it ever feels heavy) ----
   const SIM_RES = 128, DYE_RES = 512, PRESSURE_ITER = 14;
   const VEL_DISSIPATION = 0.2, DYE_DISSIPATION = 1.1, PRESSURE = 0.8;
   const CURL = 24, SPLAT_RADIUS = 0.22, SPLAT_FORCE = 6000, IDLE_MS = 2500;
+  const LIGHTNING = true, LIGHTNING_MIN_MS = 3000, LIGHTNING_MAX_MS = 8000; // time between strikes
+  const THUNDER_SOUND = true; // rumble starts after your first tap (browsers block audio before that)
   const AUTO_PLAY = true; // random splashes keep running, even while you touch
 
   const canvas = document.getElementById('c');
@@ -125,9 +129,9 @@
         vec2 vel = texture2D(uVelocity, vUv).xy - vec2(R - L, T - B);
         gl_FragColor = vec4(vel, 0.0, 1.0);
       }`,
-    display: H + `uniform sampler2D uTexture;
+    display: H + `uniform sampler2D uTexture; uniform float uFlash;
       void main () {
-        vec3 c = max(texture2D(uTexture, vUv).rgb, 0.0);
+        vec3 c = max(texture2D(uTexture, vUv).rgb, 0.0) + uFlash * vec3(0.5, 0.58, 1.0);
         gl_FragColor = vec4(1.0 - exp(-c * 2.4), 1.0);
       }`
   };
@@ -348,6 +352,110 @@
     blit(dye.write); dye.swap();
   }
 
+  // ---- Lightning ----
+  const boltCv = document.getElementById('bolt');
+  const bctx = boltCv.getContext('2d');
+  function sizeBolt() { boltCv.width = window.innerWidth; boltCv.height = window.innerHeight; }
+  sizeBolt();
+  window.addEventListener('resize', sizeBolt);
+
+  let bolt = null, flash = 0, nextStrike = performance.now() + 1500;
+
+  function jag(ax, ay, bx, by, off, depth, w, out) {
+    if (depth === 0) { out.push([ax, ay, bx, by, w]); return; }
+    const mx = (ax + bx) / 2 + (Math.random() - 0.5) * off;
+    const my = (ay + by) / 2 + (Math.random() - 0.5) * off * 0.3;
+    jag(ax, ay, mx, my, off / 2, depth - 1, w, out);
+    jag(mx, my, bx, by, off / 2, depth - 1, w, out);
+  }
+  function genBolt() {
+    const W = boltCv.width, Hh = boltCv.height;
+    const x0 = W * (0.15 + Math.random() * 0.7);
+    const x1 = x0 + (Math.random() - 0.5) * W * 0.4;
+    const y1 = Hh * (0.6 + Math.random() * 0.4);
+    const main = [];
+    jag(x0, -10, x1, y1, Hh * 0.3, 7, 1, main);
+    const segs = main.slice();
+    for (const s of main) {
+      if (Math.random() < 0.07 && s[3] > 0) {
+        const len = Hh * (0.1 + Math.random() * 0.2);
+        const ang = Math.PI / 2 + (Math.random() - 0.5) * 1.6;
+        jag(s[2], s[3], s[2] + Math.cos(ang) * len, s[3] + Math.sin(ang) * len, len * 0.5, 4, 0.45, segs);
+      }
+    }
+    return { segs, main, start: performance.now() };
+  }
+  function strike() {
+    bolt = genBolt();
+    // shove the fluid along the bolt path
+    const W = boltCv.width, Hh = boltCv.height;
+    for (let i = 0; i < bolt.main.length; i += 4) {
+      const s = bolt.main[i];
+      splat(s[2] / W, 1 - s[3] / Hh, (Math.random() - 0.5) * 700, -500, [0.3, 0.4, 1.0]);
+    }
+    if (THUNDER_SOUND) thunder();
+  }
+
+  // thunder rumble (low-passed noise with a slow decay)
+  let actx = null;
+  window.addEventListener('pointerdown', () => {
+    if (!THUNDER_SOUND) return;
+    if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
+    if (actx && actx.state === 'suspended') actx.resume();
+  });
+  function thunder() {
+    if (!actx || actx.state !== 'running') return;
+    const delay = 0.3 + Math.random() * 1.2, dur = 2.5 + Math.random() * 2;
+    const len = Math.floor(actx.sampleRate * dur);
+    const buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; }
+    const src = actx.createBufferSource(); src.buffer = buf;
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
+    const g = actx.createGain(), t = actx.currentTime + delay;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(1.2, t + 0.08);
+    g.gain.setTargetAtTime(0, t + 0.3, dur / 4);
+    src.connect(lp); lp.connect(g); g.connect(actx.destination);
+    src.start(t); src.stop(t + dur);
+  }
+
+  function boltAlpha(age) {
+    if (age < 90) return 1;
+    if (age < 150) return 0.15;
+    if (age < 260) return 0.9;
+    return Math.max(0, 0.5 * Math.exp(-(age - 260) / 140));
+  }
+  function updateLightning(now) {
+    if (LIGHTNING && now > nextStrike) {
+      strike();
+      nextStrike = now + LIGHTNING_MIN_MS + Math.random() * (LIGHTNING_MAX_MS - LIGHTNING_MIN_MS);
+    }
+    bctx.clearRect(0, 0, boltCv.width, boltCv.height);
+    flash = 0;
+    if (!bolt) return;
+    const a = boltAlpha(now - bolt.start);
+    if (now - bolt.start > 1500 || (now - bolt.start > 300 && a < 0.01)) { bolt = null; return; }
+    flash = a * 0.9;
+    bctx.lineCap = 'round'; bctx.lineJoin = 'round';
+    for (const pass of [0, 1]) {
+      for (const wClass of [1, 0.45]) {
+        bctx.beginPath();
+        for (const s of bolt.segs) if (s[4] === wClass) { bctx.moveTo(s[0], s[1]); bctx.lineTo(s[2], s[3]); }
+        if (pass === 0) {
+          bctx.strokeStyle = 'rgba(110,140,255,' + (a * 0.55) + ')';
+          bctx.shadowColor = 'rgba(120,150,255,' + a + ')'; bctx.shadowBlur = 28;
+          bctx.lineWidth = 7 * wClass;
+        } else {
+          bctx.strokeStyle = 'rgba(255,255,255,' + a + ')';
+          bctx.shadowBlur = 0; bctx.lineWidth = 2.2 * wClass;
+        }
+        bctx.stroke();
+      }
+    }
+    bctx.shadowBlur = 0;
+  }
+
   let last = performance.now();
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.016666);
@@ -356,8 +464,10 @@
       ambient();
       ambientAt = now + 900 + Math.random() * 700;
     }
+    updateLightning(now);
     step(dt);
     use(P.display);
+    gl.uniform1f(P.display.U.uFlash, flash);
     gl.uniform2f(P.display.U.texelSize, 1 / canvas.width, 1 / canvas.height);
     gl.uniform1i(P.display.U.uTexture, dye.read.attach(0));
     blit(null);
