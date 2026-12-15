@@ -1,5 +1,5 @@
 Package: com.monorom.fluidv2
-Name: Fluid V2
+Name: FluidV2
 Version: 2.0.0
 Architecture: iphoneos-arm
 Description: fluid v2 from Lively wallpaper on the iOS 14-16 lock screen (Rootful & Rootless).
