@@ -1,4 +1,4 @@
-name: Build Fluid V2 (Rootful & Rootless)
+name: Build FluidV2 (Rootful & Rootless)
 
 on:
   push:
@@ -33,5 +33,5 @@ jobs:
       - name: Upload DEB Packages
         uses: actions/upload-artifact@v4
         with:
-          name: Fluid-debs
+          name: FluidV2-debs
           path: packages/*.deb
