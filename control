@@ -7,3 +7,4 @@ Maintainer: MonoRom
 Author: MonoRom
 Section: MonoRom
 Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
+Icon: file:///Library/Application%20Support/LockScreenFluid/icon.png
