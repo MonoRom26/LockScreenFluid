@@ -6,8 +6,8 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = FluidV2
 
-LockScreenFluid_FILES = Tweak.x
-LockScreenFluid_CFLAGS = -fobjc-arc
-LockScreenFluid_FRAMEWORKS = UIKit WebKit QuartzCore
+FluidV2_FILES = Tweak.x
+FluidV2_CFLAGS = -fobjc-arc
+FluidV2_FRAMEWORKS = UIKit WebKit QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
