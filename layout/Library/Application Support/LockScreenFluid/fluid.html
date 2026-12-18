@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; }
-  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
-  #bolt { position: fixed; left: 0; top: 0; pointer-events: none; }
+  canvas { display: block; position: fixed; left: 0; top: 0; touch-action: none; }
+  #bolt { pointer-events: none; }
 </style>
 </head>
 <body>
@@ -20,9 +20,25 @@
   const VEL_DISSIPATION = 0.2, DYE_DISSIPATION = 1.1, PRESSURE = 0.8;
   const CURL = 24, SPLAT_RADIUS = 0.22, SPLAT_FORCE = 6000, IDLE_MS = 2500;
   const LIGHTNING = true, LIGHTNING_MIN_MS = 3000, LIGHTNING_MAX_MS = 8000; // time between strikes
+  const RAIN_SPEED = 0.3; // 1 = fast storm, 0.3 = slow calm vibe
+  const RAIN = true, RAIN_AMOUNT = 1; // 1 = normal, 0.5 = light, 2 = heavy (lower it if your phone gets warm)
   const THUNDER_SOUND = true; // rumble starts after your first tap (browsers block audio before that)
   const AUTO_PLAY = true; // random splashes keep running, even while you touch
 
+  // Full-screen size. Some iPhones (e.g. 7 Plus) report a smaller window inside a wallpaper webview,
+  // so on touch devices in portrait we never go smaller than the real screen.
+  let VW = 0, VH = 0;
+  function getSize() {
+    const de = document.documentElement;
+    let w = Math.max(window.innerWidth || 0, de.clientWidth || 0);
+    let h = Math.max(window.innerHeight || 0, de.clientHeight || 0);
+    if ('ontouchstart' in window && h > w && window.screen) {
+      w = Math.max(w, Math.min(screen.width, screen.height));
+      h = Math.max(h, Math.max(screen.width, screen.height));
+    }
+    VW = w; VH = h;
+  }
+  getSize();
   const canvas = document.getElementById('c');
   const opts = { alpha: false, antialias: false, depth: false, stencil: false };
   let gl = canvas.getContext('webgl2', opts);
@@ -129,9 +145,9 @@
         vec2 vel = texture2D(uVelocity, vUv).xy - vec2(R - L, T - B);
         gl_FragColor = vec4(vel, 0.0, 1.0);
       }`,
-    display: H + `uniform sampler2D uTexture; uniform float uFlash;
+    display: H + `uniform sampler2D uTexture; uniform float uFlash; uniform vec3 uFlashCol;
       void main () {
-        vec3 c = max(texture2D(uTexture, vUv).rgb, 0.0) + uFlash * vec3(0.5, 0.58, 1.0);
+        vec3 c = max(texture2D(uTexture, vUv).rgb, 0.0) + uFlash * uFlashCol;
         gl_FragColor = vec4(1.0 - exp(-c * 2.4), 1.0);
       }`
   };
@@ -213,12 +229,15 @@
 
   function resize() {
     // 1x resolution keeps it light on older phones (e.g. iPhone X)
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    getSize();
+    canvas.width = VW; canvas.height = VH;
+    canvas.style.width = VW + 'px'; canvas.style.height = VH + 'px';
     initFBOs();
   }
   window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 300));
   resize();
+  setTimeout(resize, 400); // some webviews report the final size late
 
   function blit(t) {
     if (t) { gl.viewport(0, 0, t.w, t.h); gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo); }
@@ -258,7 +277,7 @@
   let lastInput = performance.now(), px = null, py = null;
   function onMove(e) {
     lastInput = performance.now();
-    const x = e.clientX / canvas.width, y = 1 - e.clientY / canvas.height;
+    const x = e.clientX / VW, y = 1 - e.clientY / VH;
     if (px !== null) {
       const ar = canvas.width / canvas.height;
       let dx = x - px, dy = y - py;
@@ -275,7 +294,7 @@
   }
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerdown', (e) => {
-    px = e.clientX / canvas.width; py = 1 - e.clientY / canvas.height;
+    px = e.clientX / VW; py = 1 - e.clientY / VH;
     lastInput = performance.now();
     splat(px, py, 0, 0, color(0.9));
   });
@@ -355,11 +374,13 @@
   // ---- Lightning ----
   const boltCv = document.getElementById('bolt');
   const bctx = boltCv.getContext('2d');
-  function sizeBolt() { boltCv.width = window.innerWidth; boltCv.height = window.innerHeight; }
+  function sizeBolt() { getSize(); boltCv.width = VW; boltCv.height = VH; boltCv.style.width = VW + 'px'; boltCv.style.height = VH + 'px'; }
   sizeBolt();
   window.addEventListener('resize', sizeBolt);
+  window.addEventListener('orientationchange', () => setTimeout(() => { sizeBolt(); drops = []; }, 300));
+  setTimeout(() => { sizeBolt(); drops = []; }, 400);
 
-  let bolt = null, flash = 0, nextStrike = performance.now() + 1500;
+  let bolt = null, flash = 0, flashCol = [1, 1, 1], nextStrike = performance.now() + 1500;
 
   function jag(ax, ay, bx, by, off, depth, w, out) {
     if (depth === 0) { out.push([ax, ay, bx, by, w]); return; }
@@ -368,32 +389,43 @@
     jag(ax, ay, mx, my, off / 2, depth - 1, w, out);
     jag(mx, my, bx, by, off / 2, depth - 1, w, out);
   }
-  function genBolt() {
+  // every bolt gets its own shape, size, color and timing so no two strikes look alike
+  function genPart(mega) {
     const W = boltCv.width, Hh = boltCv.height;
-    const x0 = W * (0.15 + Math.random() * 0.7);
-    const x1 = x0 + (Math.random() - 0.5) * W * 0.4;
-    const y1 = Hh * (0.6 + Math.random() * 0.4);
+    const x0 = mega ? W * (0.25 + Math.random() * 0.5) : W * (-0.05 + Math.random() * 1.1);
+    const x1 = x0 + (Math.random() - 0.5) * W * (0.2 + Math.random() * 0.9);
+    const y1 = mega ? Hh * 1.02 : Hh * (0.35 + Math.random() * 0.65);
+    const rough = mega ? 0.35 : 0.2 + Math.random() * 0.3;
+    const branchP = mega ? 0.2 : 0.03 + Math.random() * 0.11;
     const main = [];
-    jag(x0, -10, x1, y1, Hh * 0.3, 7, 1, main);
+    jag(x0, -10, x1, y1, Hh * rough, mega ? 8 : 6 + Math.floor(Math.random() * 3), 1, main);
     const segs = main.slice();
-    for (const s of main) {
-      if (Math.random() < 0.07 && s[3] > 0) {
-        const len = Hh * (0.1 + Math.random() * 0.2);
-        const ang = Math.PI / 2 + (Math.random() - 0.5) * 1.6;
-        jag(s[2], s[3], s[2] + Math.cos(ang) * len, s[3] + Math.sin(ang) * len, len * 0.5, 4, 0.45, segs);
+    for (const sg of main) {
+      if (Math.random() < branchP && sg[3] > 0) {
+        const len = Hh * (0.08 + Math.random() * 0.25) * (mega ? 1.6 : 1);
+        const ang = Math.PI / 2 + (Math.random() - 0.5) * 2.0;
+        jag(sg[2], sg[3], sg[2] + Math.cos(ang) * len, sg[3] + Math.sin(ang) * len, len * 0.5, 4, 0.4 + Math.random() * 0.15, segs);
       }
     }
-    return { segs, main, start: performance.now() };
+    const rgb = [0.85, 0.92, 1.0]; // white lightning with a faint cool glow
+    return { segs, main, rgb, delay: Math.random() * 220, width: mega ? 2.4 : 0.7 + Math.random() * 1.1 };
   }
   function strike() {
-    bolt = genBolt();
-    // shove the fluid along the bolt path
-    const W = boltCv.width, Hh = boltCv.height;
-    for (let i = 0; i < bolt.main.length; i += 4) {
-      const s = bolt.main[i];
-      splat(s[2] / W, 1 - s[3] / Hh, (Math.random() - 0.5) * 700, -500, [0.3, 0.4, 1.0]);
+    const W = boltCv.width, Hh = boltCv.height, r = Math.random();
+    if (r < 0.12) {
+      // sky-wide flash: the clouds light up, no visible bolt
+      const rgb = [0.85, 0.92, 1.0];
+      bolt = { parts: [], sky: { rgb, x: W * (0.15 + Math.random() * 0.7), y: Hh * (0.05 + Math.random() * 0.3) }, boost: 1.5, start: performance.now() };
+      if (THUNDER_SOUND) thunder(0.7);
+      return;
     }
-    if (THUNDER_SOUND) thunder();
+    const mega = r < 0.2; // rare huge bolt
+    const n = mega ? 1 : (r < 0.65 ? 1 : r < 0.9 ? 2 : 3);
+    const parts = [];
+    for (let i = 0; i < n; i++) parts.push(genPart(mega));
+    if (mega) parts[0].delay = 0;
+    bolt = { parts, boost: mega ? 1.7 : 1, start: performance.now() };
+    if (THUNDER_SOUND) thunder(mega ? 1.8 : 1);
   }
 
   // thunder rumble (low-passed noise with a slow decay)
@@ -403,7 +435,7 @@
     if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
     if (actx && actx.state === 'suspended') actx.resume();
   });
-  function thunder() {
+  function thunder(vol = 1) {
     if (!actx || actx.state !== 'running') return;
     const delay = 0.3 + Math.random() * 1.2, dur = 2.5 + Math.random() * 2;
     const len = Math.floor(actx.sampleRate * dur);
@@ -414,13 +446,14 @@
     const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
     const g = actx.createGain(), t = actx.currentTime + delay;
     g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(1.2, t + 0.08);
+    g.gain.linearRampToValueAtTime(1.2 * vol, t + 0.08);
     g.gain.setTargetAtTime(0, t + 0.3, dur / 4);
     src.connect(lp); lp.connect(g); g.connect(actx.destination);
     src.start(t); src.stop(t + dur);
   }
 
   function boltAlpha(age) {
+    if (age < 0) return 0;
     if (age < 90) return 1;
     if (age < 150) return 0.15;
     if (age < 260) return 0.9;
@@ -434,26 +467,90 @@
     bctx.clearRect(0, 0, boltCv.width, boltCv.height);
     flash = 0;
     if (!bolt) return;
-    const a = boltAlpha(now - bolt.start);
-    if (now - bolt.start > 1500 || (now - bolt.start > 300 && a < 0.01)) { bolt = null; return; }
-    flash = a * 0.9;
+    const t = now - bolt.start;
+    if (t > 2000) { bolt = null; return; }
+    let fr = 0, fg = 0, fb = 0, fw = 0;
     bctx.lineCap = 'round'; bctx.lineJoin = 'round';
-    for (const pass of [0, 1]) {
-      for (const wClass of [1, 0.45]) {
-        bctx.beginPath();
-        for (const s of bolt.segs) if (s[4] === wClass) { bctx.moveTo(s[0], s[1]); bctx.lineTo(s[2], s[3]); }
-        if (pass === 0) {
-          bctx.strokeStyle = 'rgba(110,140,255,' + (a * 0.55) + ')';
-          bctx.shadowColor = 'rgba(120,150,255,' + a + ')'; bctx.shadowBlur = 28;
-          bctx.lineWidth = 7 * wClass;
-        } else {
-          bctx.strokeStyle = 'rgba(255,255,255,' + a + ')';
-          bctx.shadowBlur = 0; bctx.lineWidth = 2.2 * wClass;
+    for (const pt of bolt.parts) {
+      const a = boltAlpha(t - pt.delay);
+      if (a < 0.005) continue;
+      const R = Math.round(pt.rgb[0] * 255), G = Math.round(pt.rgb[1] * 255), B = Math.round(pt.rgb[2] * 255);
+      const cR = Math.round((R + 255 * 2) / 3), cG = Math.round((G + 255 * 2) / 3), cB = Math.round((B + 255 * 2) / 3);
+      fr += pt.rgb[0] * a; fg += pt.rgb[1] * a; fb += pt.rgb[2] * a; fw += a;
+      for (const pass of [0, 1]) {
+        for (const wc of [1, 0.4]) {
+          bctx.beginPath();
+          for (const sg of pt.segs) if (sg[4] >= wc && sg[4] < wc + 0.3 + (wc === 1 ? 9 : 0)) { bctx.moveTo(sg[0], sg[1]); bctx.lineTo(sg[2], sg[3]); }
+          const lw = (sg => sg)(wc) * pt.width;
+          if (pass === 0) {
+            bctx.strokeStyle = 'rgba(' + R + ',' + G + ',' + B + ',' + (a * 0.6) + ')';
+            bctx.shadowColor = 'rgba(' + R + ',' + G + ',' + B + ',' + a + ')'; bctx.shadowBlur = 30;
+            bctx.lineWidth = 8 * lw;
+          } else {
+            bctx.strokeStyle = 'rgba(' + cR + ',' + cG + ',' + cB + ',' + a + ')';
+            bctx.shadowBlur = 0; bctx.lineWidth = 2.4 * lw;
+          }
+          bctx.stroke();
         }
-        bctx.stroke();
       }
     }
     bctx.shadowBlur = 0;
+    if (bolt.sky) {
+      const a = boltAlpha(t), k = bolt.sky, W = boltCv.width;
+      if (a > 0.005) {
+        const R = Math.round(k.rgb[0] * 255), G = Math.round(k.rgb[1] * 255), B = Math.round(k.rgb[2] * 255);
+        const g = bctx.createRadialGradient(k.x, k.y, 0, k.x, k.y, W * 0.9);
+        g.addColorStop(0, 'rgba(255,255,255,' + (a * 0.55) + ')');
+        g.addColorStop(0.25, 'rgba(' + R + ',' + G + ',' + B + ',' + (a * 0.4) + ')');
+        g.addColorStop(1, 'rgba(' + R + ',' + G + ',' + B + ',0)');
+        bctx.fillStyle = g; bctx.fillRect(0, 0, boltCv.width, boltCv.height);
+        fr += k.rgb[0] * a; fg += k.rgb[1] * a; fb += k.rgb[2] * a; fw += a;
+      }
+    }
+    if (fw > 0) {
+      const m = Math.max(fr, fg, fb, 0.001);
+      flashCol = [fr / m * 0.7, fg / m * 0.7, fb / m * 0.7]; // flash is tinted with the bolt's RGB colour
+      flash = Math.min(1, fw) * 0.6 * (bolt.boost || 1);
+    }
+  }
+
+  // ---- Rain (drawn on the overlay canvas, so it looks the same everywhere the wallpaper runs) ----
+  let drops = [];
+  function initRain() {
+    const W = boltCv.width, Hh = boltCv.height;
+    const n = Math.min(260, Math.round(W * Hh / 2500 * RAIN_AMOUNT));
+    drops = [];
+    for (let i = 0; i < n; i++) drops.push(newDrop(true));
+  }
+  function newDrop(anywhere) {
+    const W = boltCv.width, Hh = boltCv.height;
+    const z = Math.random(); // depth: far drops are short, slow and faint
+    return { x: Math.random() * (W + 120) - 60, y: anywhere ? Math.random() * Hh : -40 - Math.random() * 120,
+             len: 10 + z * 22, v: (700 + z * 900) * RAIN_SPEED, a: 0.12 + z * 0.3 };
+  }
+  window.addEventListener('resize', () => { if (RAIN) initRain(); });
+  function drawRain(dt) {
+    if (!RAIN) return;
+    if (!drops.length) initRain();
+    const W = boltCv.width, Hh = boltCv.height, wind = 0.12;
+    bctx.lineCap = 'round';
+    bctx.lineWidth = 1.2;
+    const boost = 1 + flash * 1.6; // rain lights up during lightning
+    // three alpha bands = three strokes instead of one per drop (cheap on older iPhones)
+    for (let band = 0; band < 3; band++) {
+      bctx.beginPath();
+      for (const d of drops) {
+        if (Math.min(2, Math.floor((d.a - 0.12) / 0.14)) !== band) continue;
+        bctx.moveTo(d.x, d.y);
+        bctx.lineTo(d.x - d.len * wind, d.y - d.len);
+      }
+      bctx.strokeStyle = 'rgba(200,220,255,' + Math.min(0.9, (0.18 + band * 0.14) * boost) + ')';
+      bctx.stroke();
+    }
+    for (const d of drops) {
+      d.y += d.v * dt; d.x += d.v * dt * wind;
+      if (d.y - d.len > Hh || d.x > W + 60) { const n = newDrop(false); d.x = n.x; d.y = n.y; d.len = n.len; d.v = n.v; d.a = n.a; }
+    }
   }
 
   let last = performance.now();
@@ -465,9 +562,11 @@
       ambientAt = now + 900 + Math.random() * 700;
     }
     updateLightning(now);
+    drawRain(dt);
     step(dt);
     use(P.display);
     gl.uniform1f(P.display.U.uFlash, flash);
+    gl.uniform3f(P.display.U.uFlashCol, flashCol[0], flashCol[1], flashCol[2]);
     gl.uniform2f(P.display.U.texelSize, 1 / canvas.width, 1 / canvas.height);
     gl.uniform1i(P.display.U.uTexture, dye.read.attach(0));
     blit(null);
